@@ -344,8 +344,11 @@ static enum fio_q_status fio_libmcfile_queue(struct thread_data *td,
 		  that gpu_offset equals the the difference between io_u->xfer_buf and
 		  the page-aligned base address for io_u buffers.
 		*/
-		//gpu_offset = io_u->index * io_u->xfer_buflen;
-		gpu_offset = io_u->offset; // io_u->index is 0, use io_u->offset as io_offset
+#ifdef CONFIG_MCFILE_MODE1
+		gpu_offset = io_u->offset;
+#else
+		gpu_offset = io_u->index * io_u->xfer_buflen;
+#endif
 		io_offset = io_u->offset;
 		remaining = io_u->xfer_buflen;
 

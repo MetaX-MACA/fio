@@ -1,4 +1,4 @@
-# Example libmcfile_async batch job, using mcfile I/O
+# Example libmcfile batch job, using mcfile I/O
 #
 # Required environment variables:
 #     GPU_DEV_IDS : refer to option 'gpu_dev_ids'
@@ -9,8 +9,8 @@
 [global]
 ioengine=libmcfile_async
 api_type=batch
-iodepth=256
-iodepth_batch_submit=256
+iodepth=8
+iodepth_batch_submit=8
 directory=/tmp
 gpu_dev_ids=0
 maca_io=mcfile
@@ -18,10 +18,12 @@ maca_io=mcfile
 direct=1
 # Performance is negatively affected if 'bs' is not a multiple of 4k.
 # Refer to GDS mcFile documentation.
-bs=4K
-size=1M
+bs=128K
+size=8G
 numjobs=1
 thread
+time_based=1
+runtime=60
 
 [read]
 rw=read

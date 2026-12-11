@@ -15,10 +15,12 @@ maca_io=mcfile
 direct=1
 # Performance is negatively affected if 'bs' is not a multiple of 4k.
 # Refer to GDS mcFile documentation.
-bs=4K
-size=1M
+bs=128K
+size=8G
 numjobs=1
 thread
+time_based=1
+runtime=60
 
 [read]
 rw=read

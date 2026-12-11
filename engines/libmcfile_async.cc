@@ -1,4 +1,5 @@
 /*
+ * Copyright (c) 2026 MetaX Integrated Circuits (Shanghai) Co., Ltd. All rights reserved.
  *
  * License: GPLv2, see COPYING.
  *
@@ -14,8 +15,7 @@
  *                       ->commit().
  *
  *   api_type=async  - use the mcFile Stream (async) API
- *                       (mcFileReadAsync / mcFileWriteAsync). Each request
- *                       is submitted to a dedicated MACA stream; completions
+ *                       (mcFileReadAsync / mcFileWriteAsync). Completions
  *                       are polled with mcStreamQuery.
  *
  * Both paths provide asynchronous GPU-direct storage I/O for performance
@@ -90,8 +90,8 @@ struct fio_libmcfile_async_data {
 };
 
 /*
- * Per-slot state for the async stream path. Each slot owns a MACA stream and
- * the mcFileReadAsync/mcFileWriteAsync argument set, which the API requires to
+ * Per-slot state for the async stream path. Each slot owns
+ * a mcFileReadAsync/mcFileWriteAsync argument set, which the API requires to
  * remain valid until the operation completes.
  */
 enum async_slot_state {
@@ -103,8 +103,7 @@ enum async_slot_state {
 struct libmcfile_async_slot {
 	size_t       size;
 	off_t        file_offset;
-	off_t        buf_offset;     /* always 0 (mcFile bug workaround) */
-	size_t       gpu_offset;     /* actual GPU memory offset, baked into devPtr_base */
+	off_t        buf_offset;
 	ssize_t      bytes_done;
 	int          opcode;         /* MCFILE_READ or MCFILE_WRITE */
 	int          state;
@@ -121,8 +120,7 @@ struct libmcfile_async_slot {
  * Batch path:
  *   io_params  - filled one entry at a time in ->queue(); consumed in
  *                ->commit() by mcFileBatchIOSubmit().
- *   io_events  - filled by mcFileBatchIOGetStatus() in ->getevents();
- *                drained one entry at a time by ->event().
+ *   io_events  - filled by mcFileBatchIOGetStatus() in ->getevents()
  *   queued     - number of io_us prepared but not yet submitted
  *   in_flight  - number of io_us submitted but not yet completed
  *
@@ -138,13 +136,13 @@ struct libmcfile_async_slot {
 struct libmcfile_async_data {
 	unsigned int                 api;
 	unsigned int                 entries;
+	unsigned int                 in_flight;
 
 	/* batch path */
 	MCfileBatchHandle_t          batch_handle;
 	MCfileIOParams_t            *io_params;
 	MCfileIOEvents_t            *io_events;
 	unsigned int                 queued;
-	unsigned int                 in_flight;
 
 	/* async stream path */
 	mcStream_t stream;
@@ -346,7 +344,7 @@ static int fio_libmcfile_async_post_init(struct thread_data *td)
 			log_err("calloc failed for batch arrays: err=%d\n", errno);
 			return 1;
 		}
-		for (unsigned i = 0; i < ad->entries; ++i)
+		for (i = 0; i < ad->entries; ++i)
 		{
 			ad->io_params[i].u.reqs = reqs + i;
 		}
@@ -386,9 +384,9 @@ static int fio_libmcfile_async_post_init(struct thread_data *td)
 }
 
 static inline int fio_libmcfile_async_pre_write(struct thread_data *td,
-						struct libmcfile_async_options *o,
-						struct io_u *io_u,
-						size_t gpu_offset)
+						                        struct libmcfile_async_options *o,
+						                        struct io_u *io_u,
+						                        size_t gpu_offset)
 {
 	int rc = 0;
 
@@ -412,9 +410,9 @@ static inline int fio_libmcfile_async_pre_write(struct thread_data *td,
 }
 
 static inline int fio_libmcfile_async_post_read(struct thread_data *td,
-						struct libmcfile_async_options *o,
-						struct io_u *io_u,
-						size_t gpu_offset)
+						                        struct libmcfile_async_options *o,
+						                        struct io_u *io_u,
+						                        size_t gpu_offset)
 {
 	int rc = 0;
 
@@ -440,7 +438,11 @@ static size_t fio_libmcfile_async_gpu_offset(struct io_u *io_u)
 	 * that gpu_offset equals the the difference between io_u->xfer_buf and
 	 * the page-aligned base address for io_u buffers.
 	 */
+#ifdef CONFIG_MCFILE_MODE1
+	return io_u->offset;
+#else
 	return io_u->index * io_u->xfer_buflen;
+#endif
 }
 
 static enum fio_q_status fio_libmcfile_async_queue_sync(struct thread_data *td,
@@ -482,7 +484,6 @@ static enum fio_q_status fio_libmcfile_async_queue_batch(struct thread_data *td,
 
 	if (ad->queued + ad->in_flight >= ad->entries)
 	{
-		ad->queued = 0; // getevents() is called after commit() is done even if queue is not full, as mcFileBatchIOGetStatus() should be called right after mcFileBatchIOSubmit()
 		return FIO_Q_BUSY;
 	}
 
@@ -514,7 +515,7 @@ static enum fio_q_status fio_libmcfile_async_queue_batch(struct thread_data *td,
 	params->u.reqs->fd = fcd->cf_descr.handle.fd;
 	params->u.reqs->device_id = o->my_gpu_id;
 	params->u.reqs->buf = o->cu_mem_ptr;
-	params->u.reqs->buf_offset = io_u->offset; // gpu_offset is 0, use io_u->offset as f_offset
+	params->u.reqs->buf_offset = gpu_offset; //use io_u->offset as f_offset
 	params->u.reqs->nbytes = io_u->xfer_buflen;
 	params->u.reqs->f_offset = io_u->offset;
 	params->u.reqs->result = -1;
@@ -523,7 +524,7 @@ static enum fio_q_status fio_libmcfile_async_queue_batch(struct thread_data *td,
 	params->fh = fcd->cf_handle;
 	params->u.batch.devPtr_base = o->cu_mem_ptr;
 	params->u.batch.file_offset = io_u->offset;
-	params->u.batch.devPtr_offset = io_u->offset; // gpu_offset is 0, use io_u->offset as f_offset?
+	params->u.batch.devPtr_offset = gpu_offset; //use io_u->offset as file_offset
 	params->u.batch.size = io_u->xfer_buflen;
 #endif
 	params->opcode = (io_u->ddir == DDIR_READ) ? MCFILE_READ : MCFILE_WRITE;
@@ -532,8 +533,7 @@ static enum fio_q_status fio_libmcfile_async_queue_batch(struct thread_data *td,
 	return FIO_Q_QUEUED;
 }
 
-static void fio_libmcfile_async_queued(struct thread_data *td,
-				       struct io_u **io_us, unsigned int nr)
+static void fio_libmcfile_async_queued(struct thread_data *td, struct io_u **io_us, unsigned int nr)
 {
 	struct timespec now;
 	unsigned int i;
@@ -587,6 +587,7 @@ static int fio_libmcfile_async_commit_batch(struct thread_data *td)
 	io_u_mark_submit(td, ad->queued);
 
 	ad->in_flight = ad->queued;
+	ad->queued = 0;
 
 	return 0;
 }
@@ -597,15 +598,16 @@ static int fio_libmcfile_async_getevents_batch(struct thread_data *td,
 {
 	struct libmcfile_async_data *ad = (struct libmcfile_async_data *)td->io_ops_data;
 	unsigned int actual_min = td->o.iodepth_batch_complete_min == 0 ? 0 : ad->in_flight;
+	unsigned int actual_max = actual_min;
 	MCfileError_t status;
 	unsigned int nr;
 	unsigned int events = 0;
 
-	if (max == 0)
+	if (actual_max == 0 || ad->in_flight == 0)
 		return 0;
 
 	do {
-		nr = max - events;
+		nr = actual_max - events;
 		int err;
 		status = mcFileBatchIOGetStatus(ad->batch_handle, actual_min,
 						&nr, ad->io_events + events,
@@ -643,8 +645,7 @@ static int fio_libmcfile_async_getevents_batch(struct thread_data *td,
 	return events;
 }
 
-static struct io_u *fio_libmcfile_async_event_batch(struct thread_data *td,
-						    int event)
+static struct io_u *fio_libmcfile_async_event_batch(struct thread_data *td, int event)
 {
 	struct libmcfile_async_options *o = (struct libmcfile_async_options *)td->eo;
 	struct libmcfile_async_data *ad = (struct libmcfile_async_data *)td->io_ops_data;
@@ -712,7 +713,7 @@ static enum fio_q_status fio_libmcfile_async_queue_async(struct thread_data *td,
 	if (slot == ad->entries)
 		return FIO_Q_BUSY;
 
-	gpu_offset = slot * io_u->xfer_buflen;
+	gpu_offset = fio_libmcfile_async_gpu_offset(io_u);
 
 	assert(gpu_offset + io_u->xfer_buflen <= o->total_mem);
 
@@ -736,8 +737,7 @@ static enum fio_q_status fio_libmcfile_async_queue_async(struct thread_data *td,
 
 	ad->slots[slot].size = io_u->xfer_buflen;
 	ad->slots[slot].file_offset = io_u->offset;
-	ad->slots[slot].buf_offset = 0;  /* mcFile bug: must be 0 */
-	ad->slots[slot].gpu_offset = gpu_offset;
+	ad->slots[slot].buf_offset = gpu_offset; //use io_u->offset as file_offset
 	ad->slots[slot].bytes_done = 0;
 	ad->slots[slot].opcode = (io_u->ddir == DDIR_READ) ? MCFILE_READ : MCFILE_WRITE;
 	ad->slots[slot].io_u = io_u;
@@ -749,7 +749,6 @@ static enum fio_q_status fio_libmcfile_async_queue_async(struct thread_data *td,
 
 static int fio_libmcfile_async_commit_async(struct thread_data *td)
 {
-#ifdef MCFILE_ASYNC_IMPLEMENTED
 	struct libmcfile_async_options *o = (struct libmcfile_async_options *)td->eo;
 	struct libmcfile_async_data *ad = (struct libmcfile_async_data *)td->io_ops_data;
 	struct libmcfile_async_slot *slot;
@@ -767,13 +766,9 @@ static int fio_libmcfile_async_commit_async(struct thread_data *td)
 		io_u = slot->io_u;
 		fcd = (struct fio_libmcfile_async_data *)FILE_ENG_DATA(io_u->file);
 
-		/*
-		 * mcFile bug workaround: bufPtr_offset_p must be 0.
-		 * Bake the actual GPU offset into devPtr_base instead.
-		 */
 		if (slot->opcode == MCFILE_READ) {
 			status = mcFileReadAsync(fcd->cf_handle,
-						             o->cu_mem_ptr + slot->gpu_offset,
+						             o->cu_mem_ptr,
 						             &slot->size,
 						             &slot->file_offset,
 						             &slot->buf_offset,
@@ -781,7 +776,7 @@ static int fio_libmcfile_async_commit_async(struct thread_data *td)
 						             ad->stream);
 		} else {
 			status = mcFileWriteAsync(fcd->cf_handle,
-						              o->cu_mem_ptr + slot->gpu_offset,
+						              o->cu_mem_ptr,
 						              &slot->size,
 						              &slot->file_offset,
 						              &slot->buf_offset,
@@ -812,7 +807,7 @@ static int fio_libmcfile_async_commit_async(struct thread_data *td)
 	}
 
 	ad->pending_nr = 0;
-#endif
+
 	return 0;
 }
 
@@ -821,13 +816,12 @@ static int fio_libmcfile_async_getevents_async(struct thread_data *td,
 					       const struct timespec *t)
 {
 	struct libmcfile_async_data *ad = (struct libmcfile_async_data *)td->io_ops_data;
+	unsigned int actual_min = td->o.iodepth_batch_complete_min == 0 ? 0 : ad->in_flight;
+	unsigned int actual_max = actual_min;
 	unsigned int i;
 	int events = 0;
 
-	ad->completed_nr = 0;
-	ad->completed_head = 0;
-
-	if (max == 0 || ad->in_flight == 0)
+	if (actual_max == 0 || ad->in_flight == 0)
 		return 0;
 
 	/*
@@ -835,7 +829,7 @@ static int fio_libmcfile_async_getevents_async(struct thread_data *td,
 	 * together. Use mcStreamQuery for non-blocking (min==0) or
 	 * mcStreamSynchronize for blocking (min>0).
 	 */
-	if (min == 0) {
+	if (actual_min == 0) {
 		mcError_t cres = mcStreamQuery(ad->stream);
 		if (cres != mcSuccess)
 			return 0;
@@ -846,27 +840,29 @@ static int fio_libmcfile_async_getevents_async(struct thread_data *td,
 	}
 
 	/* All in-flight IOs on the shared stream are now complete */
-	for (i = 0; i < ad->entries && events < (int)max; i++) {
+	for (i = 0; i < ad->entries && events < actual_max; i++) {
 		struct libmcfile_async_slot *slot = &ad->slots[i];
-
 		if (slot->state == ASYNC_SLOT_IN_FLIGHT) {
 			ad->completed_slots[events++] = i;
 			slot->state = ASYNC_SLOT_FREE;
 			ad->in_flight--;
+			ad->completed_nr++;
 		}
 	}
 
 	return events;
 }
 
-static struct io_u *fio_libmcfile_async_event_async(struct thread_data *td,
-						    int event)
+static struct io_u *fio_libmcfile_async_event_async(struct thread_data *td, int event)
 {
 	struct libmcfile_async_options *o = (struct libmcfile_async_options *)td->eo;
 	struct libmcfile_async_data *ad = (struct libmcfile_async_data *)td->io_ops_data;
 	unsigned int idx = ad->completed_slots[ad->completed_head + event];
 	struct libmcfile_async_slot *slot = &ad->slots[idx];
 	struct io_u *io_u;
+	size_t gpu_offset;
+
+	ad->completed_nr--;
 
 	io_u = slot->io_u;
 
@@ -879,9 +875,10 @@ static struct io_u *fio_libmcfile_async_event_async(struct thread_data *td,
 		io_u->error = 0;
 	}
 
-	if (io_u->ddir == DDIR_READ && io_u->error == 0)
-		fio_libmcfile_async_post_read(td, o, io_u, slot->gpu_offset);
-
+	if (io_u->ddir == DDIR_READ && io_u->error == 0) {
+		gpu_offset = fio_libmcfile_async_gpu_offset(io_u);
+		fio_libmcfile_async_post_read(td, o, io_u, gpu_offset);
+	}
 	slot->io_u = NULL;
 	return io_u;
 }
