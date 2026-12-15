@@ -201,7 +201,6 @@ dynamic_engines="no"
 prefix=/usr/local
 maca="no"
 libmcfile="no"
-mcfile_mode1="no"
 
 # parse options
 for opt do
@@ -264,8 +263,6 @@ for opt do
   --enable-maca) maca="yes"
   ;;
   --enable-libmcfile) libmcfile="yes"
-  ;;
-  --enable-mcfile-mode1) mcfile_mode1="yes"
   ;;
   --disable-native) disable_native="yes"
   ;;
@@ -356,7 +353,6 @@ if test "$show_help" = "yes" ; then
   echo "--disable-tls		Disable __thread local storage"
   echo "--enable-maca           Enable GPUDirect RDMA support for Metax Chips"
   echo "--enable-libmcfile      Enable GPUDirect Storage metax mcFile support"
-  echo "--enable-mcfile-mode1   Enable GPUDirect Storage metax mcFile support with mode 1"
   exit $exit_val
 fi
 
@@ -2974,25 +2970,16 @@ print_config "maca" "$maca"
 ##########################################
 # libmcfile probe
 if test "$libmcfile" != "no" ; then
-if test "$mcfile_mode1" = "no" ; then
 cat > $TMPC << EOF
 #include <mcfile.h>
-
 int main(int argc, char* argv[]) {
    mcFileDriverOpen();
-   return 0;
-}
-EOF
-elif test "$mcfile_mode1" != "no" ; then
-cat > $TMPC << EOF
-#include <mcfile.h>
-
-int main(int argc, char* argv[]) {
+   mcFileDriverClose();
    mcFileDriverOpen(1);
+   mcFileDriverClose();
    return 0;
 }
 EOF
-fi
   save_cc="$cc"
   cc="../cxx-compile.sh"
   if compile_prog "" "-lmcruntime -lmcfile -ldl -lstdc++" "libmcfile"; then
@@ -3517,9 +3504,6 @@ if test "$maca" = "yes" ; then
 fi
 if test "$libmcfile" = "yes" ; then
   output_sym "CONFIG_LIBMCFILE"
-fi
-if test "$mcfile_mode1" = "yes" ; then
-  output_sym "CONFIG_MCFILE_MODE1"
 fi
 if test "$dfs" = "yes" ; then
   output_sym "CONFIG_DFS"

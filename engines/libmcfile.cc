@@ -6,7 +6,7 @@
  *
  * libmcfile engine
  *
- * fio I/O engine using the Metax mcFile API.
+ * fio synchronous I/O engine using the Metax mcFile API mcFileRead/mcFileWrite
  *
  */
 /*
@@ -23,86 +23,11 @@
 #include <mc_runtime.h>
 #include <pthread.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-	void __dprint(int type, const char *str, ...);
-    ssize_t log_err(const char *format, ...);
-	ssize_t log_info(const char *format, ...);
-	void register_ioengine(struct ioengine_ops *);
-	void unregister_ioengine(struct ioengine_ops *);
-#ifdef __cplusplus
-}
-#endif
-
-#include "../fio.h"
-#include "../lib/pow2.h"
-#include "../optgroup.h"
-#include "../lib/memalign.h"
-
-#define ALIGNED_4KB(v) (((v) & 0x0fff) == 0)
-
-#define LOGGED_BUFLEN_NOT_ALIGNED     0x01
-#define LOGGED_GPU_OFFSET_NOT_ALIGNED 0x02
-#define GPU_ID_SEP ":"
-
-enum {
-	IO_MCFILE    = 0,
-	IO_POSIX     = 1
-};
-
-struct libmcfile_options {
-	struct thread_data *td;
-	char               *gpu_ids;       /* colon-separated list of GPU ids,
-					                      one per job */
-	void               *cu_mem_ptr;    /* GPU memory */
-	void               *junk_buf;      /* buffer to simulate mcMemcpy with
-					                      posix I/O write */
-	int                 my_gpu_id;     /* GPU id to use for this job */
-	unsigned int        maca_io;       /* Type of I/O to use with MACA */
-	size_t              total_mem;     /* size for cu_mem_ptr and junk_buf */
-	int                 logged;        /* bitmask of log messages that have
-					                      been output, prevent flood */
-};
+#include "libmcfile.h"
 
 struct fio_libmcfile_data {
 	MCfileDescr_t  cf_descr;
 	MCfileHandle_t cf_handle;
-};
-
-static struct fio_option options[] = {
-	{
-		.name	  = "gpu_dev_ids",
-		.lname	  = "libmcfile engine gpu dev ids",
-		.type	  = FIO_OPT_STR_STORE,
-		.off1	  = offsetof(struct libmcfile_options, gpu_ids),
-		.help	  = "GPU IDs, one per subjob, separated by " GPU_ID_SEP,
-		.category = FIO_OPT_C_ENGINE,
-		.group	  = FIO_OPT_G_LIBMCFILE,
-	},
-	{
-		.name	  = "maca_io",
-		.lname	  = "libmcfile maca io",
-		.type	  = FIO_OPT_STR,
-		.off1	  = offsetof(struct libmcfile_options, maca_io),
-		.help	  = "Type of I/O to use with MACA",
-		.def      = "mcfile",
-		.posval   = {
-			          { .ival = "mcfile",
-			            .oval = IO_MCFILE,
-			            .help = "libmcfile metax-fs metax"
-			          },
-			          { .ival = "posix",
-			            .oval = IO_POSIX,
-			            .help = "POSIX I/O"
-			          }
-		            },
-		.category = FIO_OPT_C_ENGINE,
-		.group	  = FIO_OPT_G_LIBMCFILE,
-	},
-	{
-		.name	 = NULL,
-	},
 };
 
 static int running = 0;
@@ -187,15 +112,16 @@ static int fio_libmcfile_init(struct thread_data *td)
 		return 1;
 
 	pthread_mutex_lock(&running_lock);
-	if (running == 0) {
+	if (running == 0)
+	{
 		assert(mcfile_initialized == 0);
-		if (o->maca_io == IO_MCFILE) {
+		if (o->maca_io == IO_MCFILE_MODE0 || o->maca_io == IO_MCFILE_MODE1)
+		{
 			/* only open the driver if this is the first worker thread */
-#ifdef CONFIG_MCFILE_MODE1
-			status = mcFileDriverOpen(1);
-#else
-			status = mcFileDriverOpen();
-#endif
+			if (o->maca_io == IO_MCFILE_MODE0)
+				status = mcFileDriverOpen();
+			else
+				status = mcFileDriverOpen(1);
 			if (status.err != MC_FILE_SUCCESS)
 				log_err("mcFileDriverOpen: err=%d:%s\n", status.err,
 					fio_libmcfile_get_mc_error(status));
@@ -207,7 +133,7 @@ static int fio_libmcfile_init(struct thread_data *td)
 	initialized = mcfile_initialized;
 	pthread_mutex_unlock(&running_lock);
 
-	if (o->maca_io == IO_MCFILE && !initialized)
+	if ((o->maca_io == IO_MCFILE_MODE0 || o->maca_io == IO_MCFILE_MODE1) && !initialized)
 		return 1;
 
 	return 0;
@@ -220,7 +146,7 @@ static inline int fio_libmcfile_pre_write(struct thread_data *td,
 {
 	int rc = 0;
 
-	if (o->maca_io == IO_MCFILE) {
+	if (o->maca_io == IO_MCFILE_MODE0 || o->maca_io == IO_MCFILE_MODE1) {
 		if (td->o.verify) {
 			/*
 			  Data is being verified, copy the io_u buffer to GPU memory.
@@ -269,7 +195,7 @@ static inline int fio_libmcfile_post_read(struct thread_data *td,
 {
 	int rc = 0;
 
-	if (o->maca_io == IO_MCFILE) {
+	if (o->maca_io == IO_MCFILE_MODE0 || o->maca_io == IO_MCFILE_MODE1) {
 		if (td->o.verify) {
 			/* Copy GPU memory to CPU buffer for verify */
 			check_mcruntimecall(mcMemcpy(io_u->xfer_buf,
@@ -312,7 +238,7 @@ static enum fio_q_status fio_libmcfile_queue(struct thread_data *td,
 	size_t gpu_offset;
 	int rc;
 
-	if (o->maca_io == IO_MCFILE && fcd == NULL) {
+	if ((o->maca_io == IO_MCFILE_MODE0 || o->maca_io == IO_MCFILE_MODE1) && fcd == NULL) {
 		io_u->error = EINVAL;
 		td_verror(td, EINVAL, "xfer");
 		return FIO_Q_COMPLETED;
@@ -344,11 +270,10 @@ static enum fio_q_status fio_libmcfile_queue(struct thread_data *td,
 		  that gpu_offset equals the the difference between io_u->xfer_buf and
 		  the page-aligned base address for io_u buffers.
 		*/
-#ifdef CONFIG_MCFILE_MODE1
-		gpu_offset = io_u->offset;
-#else
-		gpu_offset = io_u->index * io_u->xfer_buflen;
-#endif
+		if (o->maca_io == IO_MCFILE_MODE0)
+			gpu_offset = io_u->index * io_u->xfer_buflen;
+		else if (o->maca_io == IO_MCFILE_MODE1)
+			gpu_offset = io_u->offset;
 		io_offset = io_u->offset;
 		remaining = io_u->xfer_buflen;
 
@@ -357,7 +282,7 @@ static enum fio_q_status fio_libmcfile_queue(struct thread_data *td,
 
 		assert(gpu_offset + io_u->xfer_buflen <= o->total_mem);
 
-		if (o->maca_io == IO_MCFILE) {
+		if (o->maca_io == IO_MCFILE_MODE0 || o->maca_io == IO_MCFILE_MODE1) {
 			if (!(ALIGNED_4KB(io_u->xfer_buflen) || (o->logged & LOGGED_BUFLEN_NOT_ALIGNED))) {
 				log_err("buflen not 4KB-aligned: %llu\n", io_u->xfer_buflen);
 				o->logged |= LOGGED_BUFLEN_NOT_ALIGNED;
@@ -378,7 +303,7 @@ static enum fio_q_status fio_libmcfile_queue(struct thread_data *td,
 		while (remaining > 0) {
 			assert(gpu_offset + xfered <= o->total_mem);
 			if (io_u->ddir == DDIR_READ) {
-				if (o->maca_io == IO_MCFILE) {
+				if (o->maca_io == IO_MCFILE_MODE0 || o->maca_io == IO_MCFILE_MODE1) {
 					sz = mcFileRead(fcd->cf_handle, o->cu_mem_ptr, remaining,
 							        io_offset + xfered, gpu_offset + xfered);
 					if (sz == -1) {
@@ -402,7 +327,7 @@ static enum fio_q_status fio_libmcfile_queue(struct thread_data *td,
 					assert(0);
 				}
 			} else if (io_u->ddir == DDIR_WRITE) {
-				if (o->maca_io == IO_MCFILE) {
+				if (o->maca_io == IO_MCFILE_MODE0 || o->maca_io == IO_MCFILE_MODE1) {
 					sz = mcFileWrite(fcd->cf_handle, o->cu_mem_ptr, remaining,
 							         io_offset + xfered, gpu_offset + xfered);
 					if (sz == -1) {
@@ -474,7 +399,7 @@ static int fio_libmcfile_open_file(struct thread_data *td, struct fio_file *f)
 	if (rc)
 		return rc;
 
-	if (o->maca_io == IO_MCFILE) {
+	if (o->maca_io == IO_MCFILE_MODE0 || o->maca_io == IO_MCFILE_MODE1) {
 		fcd = (struct fio_libmcfile_data *)calloc(1, sizeof(*fcd));
 		if (fcd == NULL) {
 			rc = ENOMEM;
@@ -556,13 +481,15 @@ static int fio_libmcfile_iomem_alloc(struct thread_data *td, size_t total_mem)
 	if (rc != 0)
 		goto exit_error;
 
-	if (o->maca_io == IO_MCFILE) {
-#ifdef CONFIG_MCFILE_MODE1
-		void *target_addr = NULL;
-		status = mcFileBufRegister(o->cu_mem_ptr, total_mem, 0, &target_addr);
-#else
-		status = mcFileBufRegister(o->cu_mem_ptr, total_mem, 0);
-#endif
+	if (o->maca_io == IO_MCFILE_MODE0 || o->maca_io == IO_MCFILE_MODE1)
+	{
+		if (o->maca_io == IO_MCFILE_MODE0)
+			status = mcFileBufRegister(o->cu_mem_ptr, total_mem, 0);
+		else
+		{
+			void *target_addr = NULL;
+			status = mcFileBufRegister(o->cu_mem_ptr, total_mem, 0, &target_addr);
+		}
 		if (status.err != MC_FILE_SUCCESS) {
 			log_err("mcFileBufRegister: err=%d:%s\n", status.err,
 				    fio_libmcfile_get_mc_error(status));
@@ -596,13 +523,12 @@ static void fio_libmcfile_iomem_free(struct thread_data *td)
 		free(o->junk_buf);
 		o->junk_buf = NULL;
 	}
-	if (o->cu_mem_ptr) {
-		if (o->maca_io == IO_MCFILE)
-#ifdef CONFIG_MCFILE_MODE1
-			mcFileBufDeregister(o->cu_mem_ptr, o->total_mem);
-#else
+	if (o->cu_mem_ptr)
+	{
+		if (o->maca_io == IO_MCFILE_MODE0)
 			mcFileBufDeregister(o->cu_mem_ptr);
-#endif
+		else if (o->maca_io == IO_MCFILE_MODE1)
+			mcFileBufDeregister(o->cu_mem_ptr, o->total_mem);
 		mcFree(o->cu_mem_ptr);
 		o->cu_mem_ptr = NULL;
 	}
@@ -622,7 +548,7 @@ static void fio_libmcfile_cleanup(struct thread_data *td)
 	if (running == 0) {
 		/* only close the driver if initialized and
 		   this is the last worker thread */
-		if (o->maca_io == IO_MCFILE && mcfile_initialized)
+		if ((o->maca_io == IO_MCFILE_MODE0 || o->maca_io == IO_MCFILE_MODE1) && mcfile_initialized)
 			mcFileDriverClose();
 		mcfile_initialized = 0;
 	}

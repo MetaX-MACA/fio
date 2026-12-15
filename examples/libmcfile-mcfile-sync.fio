@@ -2,7 +2,7 @@
 #
 # Required environment variables:
 #     GPU_DEV_IDS : refer to option 'gpu_dev_ids'
-#     FIO_DIR     : 'directory'. This job uses maca_io=mcfile, so path(s) must
+#     FIO_DIR     : 'directory'. This job uses maca_io=mcfile_mode*, so path(s) must
 #                   point to GPUDirect Storage filesystem(s)
 #
 
@@ -10,39 +10,38 @@
 ioengine=libmcfile
 directory=/tmp
 gpu_dev_ids=0
-maca_io=mcfile
-# 'direct' must be 1 when using maca_io=mcfile
+maca_io=mcfile_mode1
+# 'direct' must be 1 when using maca_io=mcfile_mode*
 direct=1
 # Performance is negatively affected if 'bs' is not a multiple of 4k.
 # Refer to GDS mcFile documentation.
 bs=128K
-size=8G
-numjobs=1
-thread
+size=16M
+numjobs=8
 time_based=1
 runtime=60
 
 [read]
 rw=read
 
-#[write]
-#stonewall
-#rw=write
+[write]
+stonewall
+rw=write
 
-#[randread]
-#stonewall
-#rw=randread
+[randread]
+stonewall
+rw=randread
 
-#[randwrite]
-#stonewall
-#rw=randwrite
+[randwrite]
+stonewall
+rw=randwrite
 
-#[verify]
-#stonewall
-#rw=write
-#verify=md5
+[verify]
+stonewall
+rw=write
+verify=md5
 
-#[randverify]
-#stonewall
-#rw=randwrite
-#verify=md5
+[randverify]
+stonewall
+rw=randwrite
+verify=md5
